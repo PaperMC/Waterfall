@@ -1,0 +1,308 @@
+From acc411785cb99c1d4d1dd34faef0a46b5566d940 Mon Sep 17 00:00:00 2001
+From: Aaron Hill <aa1ronham@gmail.com>
+Date: Wed, 2 Dec 2026 11:35:29 +0000
+Subject: [PATCH] Fix potion race condition on Forge 1.8.9
+
+
+diff --git a/protocol/src/main/java/net/md_5/bungee/protocol/AbstractPacketHandler.java b/protocol/src/main/java/net/md_5/bungee/protocol/AbstractPacketHandler.java
+index 638ff3de..d9a7afa6 100644
+--- a/protocol/src/main/java/net/md_5/bungee/protocol/AbstractPacketHandler.java
++++ b/protocol/src/main/java/net/md_5/bungee/protocol/AbstractPacketHandler.java
+@@ -313,4 +313,14 @@ public abstract class AbstractPacketHandler
+     public void handle(KnownPacks knownPacks) throws Exception
+     {
+     }
++
++    // Waterfall start
++    public void handle(net.md_5.bungee.protocol.packet.EntityEffect entityEffect) throws Exception
++    {
++    }
++
++    public void handle(net.md_5.bungee.protocol.packet.EntityRemoveEffect removeEffect) throws Exception
++    {
++    }
++    // Waterfall end
+ }
+diff --git a/protocol/src/main/java/net/md_5/bungee/protocol/Protocol.java b/protocol/src/main/java/net/md_5/bungee/protocol/Protocol.java
+index 5a167ab7..e4eca96d 100644
+--- a/protocol/src/main/java/net/md_5/bungee/protocol/Protocol.java
++++ b/protocol/src/main/java/net/md_5/bungee/protocol/Protocol.java
+@@ -1073,6 +1073,31 @@ public enum Protocol
+     };
+     /*========================================================================*/
+     public static final int MAX_PACKET_ID = 0xFF;
++
++    // Waterfall start - only needed for the Forge 1.8.9 potion fix, registered at startup when forge_support is enabled
++    private static boolean forgePotionPacketsRegistered;
++
++    public static synchronized void registerForgePotionPackets()
++    {
++        if ( forgePotionPacketsRegistered )
++        {
++            return;
++        }
++        forgePotionPacketsRegistered = true;
++        GAME.TO_CLIENT.registerPacket(
++                net.md_5.bungee.protocol.packet.EntityEffect.class,
++                net.md_5.bungee.protocol.packet.EntityEffect::new,
++                map( ProtocolConstants.MINECRAFT_1_8, 0x1D ),
++                map( ProtocolConstants.MINECRAFT_1_9, -1 )
++        );
++        GAME.TO_CLIENT.registerPacket(
++                net.md_5.bungee.protocol.packet.EntityRemoveEffect.class,
++                net.md_5.bungee.protocol.packet.EntityRemoveEffect::new,
++                map( ProtocolConstants.MINECRAFT_1_8, 0x1E ),
++                map( ProtocolConstants.MINECRAFT_1_9, -1 )
++        );
++    }
++    // Waterfall end
+     /*========================================================================*/
+     public final DirectionData TO_SERVER = new DirectionData( this, ProtocolConstants.Direction.TO_SERVER );
+     public final DirectionData TO_CLIENT = new DirectionData( this, ProtocolConstants.Direction.TO_CLIENT );
+diff --git a/protocol/src/main/java/net/md_5/bungee/protocol/packet/EntityEffect.java b/protocol/src/main/java/net/md_5/bungee/protocol/packet/EntityEffect.java
+new file mode 100644
+index 00000000..c904f558
+--- /dev/null
++++ b/protocol/src/main/java/net/md_5/bungee/protocol/packet/EntityEffect.java
+@@ -0,0 +1,52 @@
++package net.md_5.bungee.protocol.packet;
++
++import io.netty.buffer.ByteBuf;
++import lombok.AllArgsConstructor;
++import lombok.Data;
++import lombok.EqualsAndHashCode;
++import lombok.NoArgsConstructor;
++import net.md_5.bungee.protocol.AbstractPacketHandler;
++import net.md_5.bungee.protocol.DefinedPacket;
++
++/**
++ * Only registered for 1.8, used to track the player's potions for Forge 1.8.9.
++ */
++@Data
++@NoArgsConstructor
++@AllArgsConstructor
++@EqualsAndHashCode(callSuper = false)
++public class EntityEffect extends DefinedPacket
++{
++
++    private int entityId;
++    private int effectId;
++    private int amplifier;
++    private int duration;
++    private boolean hideParticles;
++
++    @Override
++    public void read(ByteBuf buf)
++    {
++        this.entityId = readVarInt( buf );
++        this.effectId = buf.readUnsignedByte();
++        this.amplifier = buf.readUnsignedByte();
++        this.duration = readVarInt( buf );
++        this.hideParticles = buf.readBoolean();
++    }
++
++    @Override
++    public void write(ByteBuf buf)
++    {
++        writeVarInt( this.entityId, buf );
++        buf.writeByte( this.effectId );
++        buf.writeByte( this.amplifier );
++        writeVarInt( this.duration, buf );
++        buf.writeBoolean( this.hideParticles );
++    }
++
++    @Override
++    public void handle(AbstractPacketHandler handler) throws Exception
++    {
++        handler.handle( this );
++    }
++}
+diff --git a/protocol/src/main/java/net/md_5/bungee/protocol/packet/EntityRemoveEffect.java b/protocol/src/main/java/net/md_5/bungee/protocol/packet/EntityRemoveEffect.java
+new file mode 100644
+index 00000000..cc0e6f96
+--- /dev/null
++++ b/protocol/src/main/java/net/md_5/bungee/protocol/packet/EntityRemoveEffect.java
+@@ -0,0 +1,43 @@
++package net.md_5.bungee.protocol.packet;
++
++import io.netty.buffer.ByteBuf;
++import lombok.AllArgsConstructor;
++import lombok.Data;
++import lombok.EqualsAndHashCode;
++import lombok.NoArgsConstructor;
++import net.md_5.bungee.protocol.AbstractPacketHandler;
++import net.md_5.bungee.protocol.DefinedPacket;
++
++/**
++ * Only registered for 1.8, used to clear the player's potions for Forge 1.8.9.
++ */
++@Data
++@NoArgsConstructor
++@AllArgsConstructor
++@EqualsAndHashCode(callSuper = false)
++public class EntityRemoveEffect extends DefinedPacket
++{
++
++    private int entityId;
++    private int effectId;
++
++    @Override
++    public void read(ByteBuf buf)
++    {
++        this.entityId = readVarInt( buf );
++        this.effectId = buf.readUnsignedByte();
++    }
++
++    @Override
++    public void write(ByteBuf buf)
++    {
++        writeVarInt( this.entityId, buf );
++        buf.writeByte( this.effectId );
++    }
++
++    @Override
++    public void handle(AbstractPacketHandler handler) throws Exception
++    {
++        handler.handle( this );
++    }
++}
+diff --git a/protocol/src/test/java/net/md_5/bungee/protocol/PotionPacketTest.java b/protocol/src/test/java/net/md_5/bungee/protocol/PotionPacketTest.java
+new file mode 100644
+index 00000000..56fefeac
+--- /dev/null
++++ b/protocol/src/test/java/net/md_5/bungee/protocol/PotionPacketTest.java
+@@ -0,0 +1,34 @@
++package net.md_5.bungee.protocol;
++
++import static org.junit.jupiter.api.Assertions.*;
++import net.md_5.bungee.protocol.packet.EntityEffect;
++import net.md_5.bungee.protocol.packet.EntityRemoveEffect;
++import org.junit.jupiter.api.Test;
++
++public class PotionPacketTest
++{
++
++    @Test
++    public void testOnlyRegisteredFor18()
++    {
++        Protocol.registerForgePotionPackets();
++        Protocol.registerForgePotionPackets(); // must be safe to call twice
++        Protocol.DirectionData toClient = Protocol.GAME.TO_CLIENT;
++        assertInstanceOf( EntityEffect.class, toClient.createPacket( 0x1D, ProtocolConstants.MINECRAFT_1_8 ) );
++        assertInstanceOf( EntityRemoveEffect.class, toClient.createPacket( 0x1E, ProtocolConstants.MINECRAFT_1_8 ) );
++        assertEquals( 0x1E, toClient.getId( EntityRemoveEffect.class, ProtocolConstants.MINECRAFT_1_8 ) );
++
++        for ( int version : ProtocolConstants.SUPPORTED_VERSION_IDS )
++        {
++            if ( version == ProtocolConstants.MINECRAFT_1_8 )
++            {
++                continue;
++            }
++            for ( int id = 0; id <= Protocol.MAX_PACKET_ID; id++ )
++            {
++                DefinedPacket packet = toClient.createPacket( id, version );
++                assertFalse( packet instanceof EntityEffect || packet instanceof EntityRemoveEffect, "registered for " + version );
++            }
++        }
++    }
++}
+diff --git a/proxy/src/main/java/net/md_5/bungee/BungeeCord.java b/proxy/src/main/java/net/md_5/bungee/BungeeCord.java
+index aaa01e77..a27cbe5d 100644
+--- a/proxy/src/main/java/net/md_5/bungee/BungeeCord.java
++++ b/proxy/src/main/java/net/md_5/bungee/BungeeCord.java
+@@ -285,6 +285,7 @@ public class BungeeCord extends ProxyServer
+ 
+         if ( config.isForgeSupport() )
+         {
++            net.md_5.bungee.protocol.Protocol.registerForgePotionPackets(); // Waterfall - before any listener is bound, not affected by reloads
+             registerChannel( ForgeConstants.FML_TAG );
+             registerChannel( ForgeConstants.FML_HANDSHAKE_TAG );
+             registerChannel( ForgeConstants.FORGE_REGISTER );
+diff --git a/proxy/src/main/java/net/md_5/bungee/UserConnection.java b/proxy/src/main/java/net/md_5/bungee/UserConnection.java
+index d4131d98..afad4a9d 100644
+--- a/proxy/src/main/java/net/md_5/bungee/UserConnection.java
++++ b/proxy/src/main/java/net/md_5/bungee/UserConnection.java
+@@ -145,6 +145,10 @@ public final class UserConnection implements ProxiedPlayer
+     private final Scoreboard serverSentScoreboard = new Scoreboard();
+     @Getter
+     private final Collection<UUID> sentBossBars = new HashSet<>();
++    // Waterfall start - effect ids on the player, only tracked for 1.8 clients
++    @Getter
++    private final java.util.Set<Integer> potions = java.util.concurrent.ConcurrentHashMap.newKeySet(); // touched from both the old and new server connections
++    // Waterfall end
+     @Getter
+     @Setter
+     private String lastCommandTabbed;
+diff --git a/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java b/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java
+index 46ff9f83..65b1338f 100644
+--- a/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java
++++ b/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java
+@@ -765,6 +765,33 @@ public class DownstreamBridge extends PacketHandler
+         }
+     }
+ 
++    // Waterfall start
++    @Override
++    public void handle(net.md_5.bungee.protocol.packet.EntityEffect entityEffect) throws Exception
++    {
++        // Don't send any potions when switching between servers (which involves a handshake), which can trigger a race
++        // condition on the client.
++        if ( con.getForgeClientHandler().isForgeUser() && !con.getForgeClientHandler().isHandshakeComplete() )
++        {
++            throw CancelSendSignal.INSTANCE;
++        }
++        // Other entities are gone after a server switch, only the player's own effects carry over
++        if ( entityEffect.getEntityId() == con.getServerEntityId() )
++        {
++            con.getPotions().add( entityEffect.getEffectId() );
++        }
++    }
++
++    @Override
++    public void handle(net.md_5.bungee.protocol.packet.EntityRemoveEffect removeEffect) throws Exception
++    {
++        if ( removeEffect.getEntityId() == con.getServerEntityId() )
++        {
++            con.getPotions().remove( removeEffect.getEffectId() );
++        }
++    }
++    // Waterfall end
++
+     @Override
+     public void handle(Respawn respawn)
+     {
+diff --git a/proxy/src/main/java/net/md_5/bungee/forge/ForgeClientHandler.java b/proxy/src/main/java/net/md_5/bungee/forge/ForgeClientHandler.java
+index d15044f4..b35af44b 100644
+--- a/proxy/src/main/java/net/md_5/bungee/forge/ForgeClientHandler.java
++++ b/proxy/src/main/java/net/md_5/bungee/forge/ForgeClientHandler.java
+@@ -94,9 +94,27 @@ public class ForgeClientHandler
+     public void resetHandshake()
+     {
+         state = ForgeClientHandshakeState.HELLO;
++        // Waterfall start - this issue only exists in Forge 1.8.9
++        if ( con.getPendingConnection().getVersion() == net.md_5.bungee.protocol.ProtocolConstants.MINECRAFT_1_8 )
++        {
++            resetAllThePotions();
++        }
++        // Waterfall end
+         con.unsafe().sendPacket( ForgeConstants.FML_RESET_HANDSHAKE );
+     }
+ 
++    // Waterfall start
++    private void resetAllThePotions()
++    {
++        // The client keeps its player entity across the switch, so clear its effects before the handshake reset
++        for ( int effectId : con.getPotions() )
++        {
++            con.unsafe().sendPacket( new net.md_5.bungee.protocol.packet.EntityRemoveEffect( con.getClientEntityId(), effectId ) );
++        }
++        con.getPotions().clear();
++    }
++    // Waterfall end
++
+     /**
+      * Sends the server mod list to the client, or stores it for sending later.
+      *
+-- 
+2.56.1
+

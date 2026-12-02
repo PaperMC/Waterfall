@@ -1,0 +1,67 @@
+From db311cbb3b7b2e71a2460e3bc2a85f0003762ac6 Mon Sep 17 00:00:00 2001
+From: xDark <aleshkailyashevich@gmail.com>
+Date: Fri, 31 May 2019 08:11:31 +0300
+Subject: [PATCH] Allow to disable tablist rewrite
+
+
+diff --git a/api/src/main/java/net/md_5/bungee/api/ProxyConfig.java b/api/src/main/java/net/md_5/bungee/api/ProxyConfig.java
+index fb626253..b2d23510 100644
+--- a/api/src/main/java/net/md_5/bungee/api/ProxyConfig.java
++++ b/api/src/main/java/net/md_5/bungee/api/ProxyConfig.java
+@@ -240,4 +240,10 @@ public interface ProxyConfig
+      * @return Should we disable entity metadata rewriting?
+      */
+     boolean isDisableEntityMetadataRewrite();
++
++    /**
++     * Whether tablist rewriting should be disabled or not
++     * @return {@code true} if tablist rewriting is disabled, {@code false} otherwise
++     */
++    boolean isDisableTabListRewrite();
+ }
+diff --git a/proxy/src/main/java/io/github/waterfallmc/waterfall/conf/WaterfallConfiguration.java b/proxy/src/main/java/io/github/waterfallmc/waterfall/conf/WaterfallConfiguration.java
+index 7126038e..3777ff9c 100644
+--- a/proxy/src/main/java/io/github/waterfallmc/waterfall/conf/WaterfallConfiguration.java
++++ b/proxy/src/main/java/io/github/waterfallmc/waterfall/conf/WaterfallConfiguration.java
+@@ -28,6 +28,7 @@ public class WaterfallConfiguration extends Configuration {
+     private boolean useNettyDnsResolver = true;
+ 
+     private boolean disableEntityMetadataRewrite = false;
++    private boolean disableTabListRewrite = true;
+ 
+     @Override
+     public void load() {
+@@ -38,6 +39,7 @@ public class WaterfallConfiguration extends Configuration {
+         gameVersion = config.getString("game_version", "").isEmpty() ? ProtocolConstants.SUPPORTED_VERSIONS.get(0) + "-" + ProtocolConstants.SUPPORTED_VERSIONS.get(ProtocolConstants.SUPPORTED_VERSIONS.size() - 1) : config.getString("game_version", "");
+         useNettyDnsResolver = config.getBoolean("use_netty_dns_resolver", useNettyDnsResolver);
+         disableEntityMetadataRewrite = config.getBoolean("disable_entity_metadata_rewrite", disableEntityMetadataRewrite);
++        disableTabListRewrite = config.getBoolean("disable_tab_list_rewrite", disableTabListRewrite);
+     }
+ 
+     @Override
+@@ -59,4 +61,9 @@ public class WaterfallConfiguration extends Configuration {
+     public boolean isDisableEntityMetadataRewrite() {
+         return disableEntityMetadataRewrite;
+     }
++
++    @Override
++    public boolean isDisableTabListRewrite() {
++        return disableTabListRewrite;
++    }
+ }
+diff --git a/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java b/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java
+index aecb5267..93c6966e 100644
+--- a/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java
++++ b/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java
+@@ -183,7 +183,7 @@ public class DownstreamBridge extends PacketHandler
+     @Override
+     public void handle(PlayerListItem playerList) throws Exception
+     {
+-        con.getTabListHandler().onUpdate( TabList.rewrite( playerList ) );
++        con.getTabListHandler().onUpdate( bungee.getConfig().isDisableTabListRewrite() ? playerList : TabList.rewrite( playerList ) ); // Waterfall - allow disabling profile rewriting
+         throw CancelSendSignal.INSTANCE; // Always throw because of profile rewriting
+     }
+ 
+-- 
+2.56.1
+

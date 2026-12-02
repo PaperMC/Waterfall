@@ -1,0 +1,147 @@
+From bdb023d8fbb71c1e0c579def7506080e8b7592b4 Mon Sep 17 00:00:00 2001
+From: Techcable <Techcable@techcable.net>
+Date: Wed, 2 Dec 2026 11:25:51 +0000
+Subject: [PATCH] Allow invalid packet ids for forge servers
+
+Some forge mods (COFH) use negative packet ids instead of plugin channels for 'reasons'.
+Vanilla servers still error on negative/invalid packets.
+
+Original issue: https://github.com/WaterfallMC/Waterfall-Old/issues/11
+
+diff --git a/protocol/src/main/java/net/md_5/bungee/protocol/MinecraftDecoder.java b/protocol/src/main/java/net/md_5/bungee/protocol/MinecraftDecoder.java
+index abcb53bb..311f0810 100644
+--- a/protocol/src/main/java/net/md_5/bungee/protocol/MinecraftDecoder.java
++++ b/protocol/src/main/java/net/md_5/bungee/protocol/MinecraftDecoder.java
+@@ -14,7 +14,7 @@ public class MinecraftDecoder extends MessageToMessageDecoder<ByteBuf>
+ 
+     public MinecraftDecoder(Protocol protocol, boolean server, int protocolVersion)
+     {
+-        this( protocol, server, protocolVersion, shouldCopyBuffer( protocol, protocolVersion ) );
++        this( protocol, server, protocolVersion, shouldCopyBuffer( protocol, protocolVersion ), false ); // Waterfall - supportsForge
+     }
+ 
+     @Getter
+@@ -23,6 +23,8 @@ public class MinecraftDecoder extends MessageToMessageDecoder<ByteBuf>
+     @Setter
+     private int protocolVersion;
+     private boolean copyBuffer;
++    @Setter
++    private boolean supportsForge = false; // Waterfall - only set when both ends of the connection are Forge
+ 
+     @Override
+     protected void decode(ChannelHandlerContext ctx, ByteBuf in, List<Object> out) throws Exception
+@@ -40,7 +42,7 @@ public class MinecraftDecoder extends MessageToMessageDecoder<ByteBuf>
+         {
+             int packetId = DefinedPacket.readVarInt( in );
+ 
+-            DefinedPacket packet = prot.createPacket( packetId, protocolVersion );
++            DefinedPacket packet = prot.createPacket( packetId, protocolVersion, supportsForge ); // Waterfall
+             if ( packet != null )
+             {
+                 packet.read( in, protocol, prot.getDirection(), protocolVersion );
+diff --git a/protocol/src/main/java/net/md_5/bungee/protocol/Protocol.java b/protocol/src/main/java/net/md_5/bungee/protocol/Protocol.java
+index 03a13757..5a167ab7 100644
+--- a/protocol/src/main/java/net/md_5/bungee/protocol/Protocol.java
++++ b/protocol/src/main/java/net/md_5/bungee/protocol/Protocol.java
+@@ -1187,6 +1187,13 @@ public enum Protocol
+ 
+         public final DefinedPacket createPacket(int id, int version)
+         {
++            // Waterfall start
++            return createPacket( id, version, false );
++        }
++
++        public final DefinedPacket createPacket(int id, int version, boolean supportsForge)
++        {
++            // Waterfall end
+             ProtocolData protocolData = getProtocolData( version );
+             if ( protocolData == null )
+             {
+@@ -1194,6 +1201,12 @@ public enum Protocol
+             }
+             if ( id > MAX_PACKET_ID || id < 0 )
+             {
++                // Waterfall start - some Forge mods use out of range ids, pass them through as unknown packets
++                if ( supportsForge )
++                {
++                    return null;
++                }
++                // Waterfall end
+                 throw new BadPacketException( "Packet with id " + id + " outside of range" );
+             }
+ 
+diff --git a/protocol/src/test/java/net/md_5/bungee/protocol/ForgePacketIdTest.java b/protocol/src/test/java/net/md_5/bungee/protocol/ForgePacketIdTest.java
+new file mode 100644
+index 00000000..6a775ea4
+--- /dev/null
++++ b/protocol/src/test/java/net/md_5/bungee/protocol/ForgePacketIdTest.java
+@@ -0,0 +1,27 @@
++package net.md_5.bungee.protocol;
++
++import static org.junit.jupiter.api.Assertions.*;
++import org.junit.jupiter.api.Test;
++
++public class ForgePacketIdTest
++{
++
++    private static final Protocol.DirectionData TO_CLIENT = Protocol.GAME.TO_CLIENT;
++    private static final int VERSION = ProtocolConstants.MINECRAFT_1_12_2;
++
++    @Test
++    public void testOutOfRangeRejectedByDefault()
++    {
++        assertThrows( BadPacketException.class, () -> TO_CLIENT.createPacket( -1, VERSION ) );
++        assertThrows( BadPacketException.class, () -> TO_CLIENT.createPacket( Protocol.MAX_PACKET_ID + 1, VERSION ) );
++        assertThrows( BadPacketException.class, () -> TO_CLIENT.createPacket( -1, VERSION, false ) );
++    }
++
++    @Test
++    public void testOutOfRangeIsUnknownForForge()
++    {
++        assertNull( TO_CLIENT.createPacket( -1, VERSION, true ) );
++        assertNull( TO_CLIENT.createPacket( Integer.MIN_VALUE, VERSION, true ) );
++        assertNull( TO_CLIENT.createPacket( Protocol.MAX_PACKET_ID + 1, VERSION, true ) );
++    }
++}
+diff --git a/proxy/src/main/java/net/md_5/bungee/ServerConnector.java b/proxy/src/main/java/net/md_5/bungee/ServerConnector.java
+index 95b83b52..b5e1c026 100644
+--- a/proxy/src/main/java/net/md_5/bungee/ServerConnector.java
++++ b/proxy/src/main/java/net/md_5/bungee/ServerConnector.java
+@@ -296,6 +296,15 @@ public class ServerConnector extends PacketHandler
+     public static void handleLogin(ProxyServer bungee, ChannelWrapper ch, UserConnection user, BungeeServerInfo target, ForgeServerHandler handshakeHandler, ServerConnection server, Login login) throws Exception
+     {
+         ServerConnectedEvent event = new ServerConnectedEvent( user, server );
++
++        // Waterfall start - allow out of range packet ids only between a Forge client and a Forge server
++        // ServerConnection#isForgeServer is always false, the handshake handler knows whether the server is Forge
++        boolean supportsForge = handshakeHandler != null && handshakeHandler.isServerForge() && user.isForgeUser();
++        ch.getHandle().pipeline().get( net.md_5.bungee.protocol.MinecraftDecoder.class ).setSupportsForge( supportsForge );
++        // Set on every switch, so moving from a Forge server to a vanilla one turns it back off for the client
++        user.getCh().getHandle().pipeline().get( net.md_5.bungee.protocol.MinecraftDecoder.class ).setSupportsForge( supportsForge );
++        // Waterfall end
++
+         bungee.getPluginManager().callEvent( event );
+ 
+         // Already sent after config start
+diff --git a/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap.java b/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap.java
+index 77b27c6f..6010e8b8 100644
+--- a/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap.java
++++ b/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap.java
+@@ -342,6 +342,14 @@ public abstract class EntityMap
+         int packetId = DefinedPacket.readVarInt( packet );
+         int packetIdLength = packet.readerIndex() - readerIndex;
+ 
++        // Waterfall start - Forge mods may send out of range packet ids, which have nothing to rewrite
++        if ( packetId < 0 || packetId >= ints.length || packetId >= varints.length )
++        {
++            packet.readerIndex( readerIndex );
++            return;
++        }
++        // Waterfall end
++
+         if ( ints[packetId] )
+         {
+             rewriteInt( packet, oldId, newId, readerIndex + packetIdLength );
+-- 
+2.56.1
+

@@ -1,0 +1,113 @@
+From 9bb239aa3f3c2a5946e2b8aaf7ada5b197383644 Mon Sep 17 00:00:00 2001
+From: Techcable <Techcable@techcable.net>
+Date: Fri, 18 Mar 2016 10:53:24 -0700
+Subject: [PATCH] Better Decompression Sanity
+
+Fixes #40
+
+diff --git a/proxy/src/main/java/net/md_5/bungee/ServerConnector.java b/proxy/src/main/java/net/md_5/bungee/ServerConnector.java
+index 81e33fab..aaf678b7 100644
+--- a/proxy/src/main/java/net/md_5/bungee/ServerConnector.java
++++ b/proxy/src/main/java/net/md_5/bungee/ServerConnector.java
+@@ -273,7 +273,7 @@ public class ServerConnector extends PacketHandler
+                 // the vanilla client compresses everything if no threshold was announced
+                 ch.setPendingCompressionThreshold( 0 );
+             }
+-            ch.setInboundCompression( true );
++            ch.setInboundCompression( ch.getPendingCompressionThreshold() ); // Waterfall - the server compresses with the threshold it announced
+         }
+     }
+ 
+diff --git a/proxy/src/main/java/net/md_5/bungee/compress/PacketDecompressor.java b/proxy/src/main/java/net/md_5/bungee/compress/PacketDecompressor.java
+index f1840698..cef709e2 100644
+--- a/proxy/src/main/java/net/md_5/bungee/compress/PacketDecompressor.java
++++ b/proxy/src/main/java/net/md_5/bungee/compress/PacketDecompressor.java
+@@ -1,5 +1,7 @@
+ package net.md_5.bungee.compress;
+ 
++import lombok.*;
++
+ import com.google.common.base.Preconditions;
+ import io.netty.buffer.ByteBuf;
+ import io.netty.channel.ChannelHandlerContext;
+@@ -11,10 +13,12 @@ import java.util.zip.Inflater;
+ import net.md_5.bungee.protocol.DefinedPacket;
+ import net.md_5.bungee.protocol.OverflowPacketException;
+ 
++@RequiredArgsConstructor
+ public class PacketDecompressor extends MessageToMessageDecoder<ByteBuf>
+ {
+ 
+     private static final int MAX_DECOMPRESSED_LEN = 1 << 23;
++    private final int compressionThreshold;
+     private final Inflater zlib = new Inflater();
+ 
+     @Override
+@@ -89,14 +93,15 @@ public class PacketDecompressor extends MessageToMessageDecoder<ByteBuf>
+             {
+                 throw new OverflowPacketException( "Packet may not be larger than " + MAX_DECOMPRESSED_LEN + " bytes" );
+             }
+-
++            
++            Preconditions.checkArgument( size >= compressionThreshold, "Decompressed size %s less than compression threshold %s", size, compressionThreshold);
+             // Do not use size as max capacity, as its possible that the entity rewriter increases the size afterwards
+             // This would result in a kick (it happens rarely as the entity ids size must differ)
+             ByteBuf decompressed = ctx.alloc().directBuffer( size, MAX_DECOMPRESSED_LEN );
+             try
+             {
+                 process( in, decompressed );
+-                Preconditions.checkState( decompressed.readableBytes() == size, "Decompressed packet size mismatch" );
++                Preconditions.checkArgument( decompressed.readableBytes() == size, "Decompressed size %s is not equal to actual decompressed bytes %s", size, decompressed.readableBytes() );
+ 
+                 out.add( decompressed );
+                 decompressed = null;
+diff --git a/proxy/src/main/java/net/md_5/bungee/connection/UpstreamBridge.java b/proxy/src/main/java/net/md_5/bungee/connection/UpstreamBridge.java
+index ec35f2b6..9d3d0d45 100644
+--- a/proxy/src/main/java/net/md_5/bungee/connection/UpstreamBridge.java
++++ b/proxy/src/main/java/net/md_5/bungee/connection/UpstreamBridge.java
+@@ -317,7 +317,7 @@ public class UpstreamBridge extends PacketHandler
+         if ( con.getPendingConnection().getVersion() >= ProtocolConstants.MINECRAFT_26_4 && con.getCompressionThreshold() >= 0 )
+         {
+             // 26.4+: this is the last packet the client sends uncompressed
+-            con.getCh().setInboundCompression( true );
++            con.getCh().setInboundCompression( con.getCompressionThreshold() ); // Waterfall - the client compresses with the threshold we announced
+         }
+ 
+         con.getServer().setFirstLogin( true );
+diff --git a/proxy/src/main/java/net/md_5/bungee/netty/ChannelWrapper.java b/proxy/src/main/java/net/md_5/bungee/netty/ChannelWrapper.java
+index da52bc88..ba548bae 100644
+--- a/proxy/src/main/java/net/md_5/bungee/netty/ChannelWrapper.java
++++ b/proxy/src/main/java/net/md_5/bungee/netty/ChannelWrapper.java
+@@ -192,7 +192,7 @@ public class ChannelWrapper
+     public void setCompressionThreshold(int compressionThreshold)
+     {
+         setOutboundCompressionThreshold( compressionThreshold );
+-        setInboundCompression( compressionThreshold >= 0 );
++        setInboundCompression( compressionThreshold ); // Waterfall - pass threshold for decompression sanity
+     }
+ 
+     /**
+@@ -222,16 +222,16 @@ public class ChannelWrapper
+     /**
+      * Sets whether packets we receive are in the compressed format.
+      *
+-     * @param compression whether to expect the compressed format
++     * @param compressionThreshold the threshold the remote compresses with, negative to disable
+      */
+-    public void setInboundCompression(boolean compression)
++    public void setInboundCompression(int compressionThreshold) // Waterfall - take the remote's threshold
+     {
+         PacketDecompressor decompressor = ch.pipeline().get( PacketDecompressor.class );
+-        if ( compression )
++        if ( compressionThreshold >= 0 ) // Waterfall
+         {
+             if ( decompressor == null )
+             {
+-                addBefore( PipelineUtils.PACKET_DECODER, "decompress", new PacketDecompressor() );
++                addBefore( PipelineUtils.PACKET_DECODER, "decompress", new PacketDecompressor( compressionThreshold ) ); // Waterfall
+             }
+         } else if ( decompressor != null )
+         {
+-- 
+2.56.1
+

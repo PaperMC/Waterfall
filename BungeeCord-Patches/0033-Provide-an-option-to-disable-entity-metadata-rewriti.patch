@@ -1,0 +1,219 @@
+From 99e021e639c29a7c37aa7556b8450bd729ffab85 Mon Sep 17 00:00:00 2001
+From: Shane Freeder <theboyetronic@gmail.com>
+Date: Mon, 14 Jan 2019 03:35:21 +0000
+Subject: [PATCH] Provide an option to disable entity metadata rewriting
+
+The work here is derived from the research and guidance of
+various members of the minecraft community
+
+This patch provides the ability to disable entity remapping,
+which creates various incompatability issues with mods, however,
+may also create various issues with mods which do not support this,
+hence why the configuration option is provided
+
+diff --git a/api/src/main/java/net/md_5/bungee/api/ProxyConfig.java b/api/src/main/java/net/md_5/bungee/api/ProxyConfig.java
+index 1060f322..fb626253 100644
+--- a/api/src/main/java/net/md_5/bungee/api/ProxyConfig.java
++++ b/api/src/main/java/net/md_5/bungee/api/ProxyConfig.java
+@@ -235,4 +235,9 @@ public interface ProxyConfig
+      */
+     boolean isUseNettyDnsResolver();
+ 
++
++    /**
++     * @return Should we disable entity metadata rewriting?
++     */
++    boolean isDisableEntityMetadataRewrite();
+ }
+diff --git a/proxy/src/main/java/io/github/waterfallmc/waterfall/conf/WaterfallConfiguration.java b/proxy/src/main/java/io/github/waterfallmc/waterfall/conf/WaterfallConfiguration.java
+index 5571a03f..7126038e 100644
+--- a/proxy/src/main/java/io/github/waterfallmc/waterfall/conf/WaterfallConfiguration.java
++++ b/proxy/src/main/java/io/github/waterfallmc/waterfall/conf/WaterfallConfiguration.java
+@@ -27,6 +27,8 @@ public class WaterfallConfiguration extends Configuration {
+      */
+     private boolean useNettyDnsResolver = true;
+ 
++    private boolean disableEntityMetadataRewrite = false;
++
+     @Override
+     public void load() {
+         super.load();
+@@ -35,6 +37,7 @@ public class WaterfallConfiguration extends Configuration {
+         logInitialHandlerConnections = config.getBoolean( "log_initial_handler_connections", logInitialHandlerConnections );
+         gameVersion = config.getString("game_version", "").isEmpty() ? ProtocolConstants.SUPPORTED_VERSIONS.get(0) + "-" + ProtocolConstants.SUPPORTED_VERSIONS.get(ProtocolConstants.SUPPORTED_VERSIONS.size() - 1) : config.getString("game_version", "");
+         useNettyDnsResolver = config.getBoolean("use_netty_dns_resolver", useNettyDnsResolver);
++        disableEntityMetadataRewrite = config.getBoolean("disable_entity_metadata_rewrite", disableEntityMetadataRewrite);
+     }
+ 
+     @Override
+@@ -52,4 +55,8 @@ public class WaterfallConfiguration extends Configuration {
+         return useNettyDnsResolver;
+     }
+ 
++    @Override
++    public boolean isDisableEntityMetadataRewrite() {
++        return disableEntityMetadataRewrite;
++    }
+ }
+diff --git a/proxy/src/main/java/net/md_5/bungee/ServerConnector.java b/proxy/src/main/java/net/md_5/bungee/ServerConnector.java
+index 6fd79efb..9193de77 100644
+--- a/proxy/src/main/java/net/md_5/bungee/ServerConnector.java
++++ b/proxy/src/main/java/net/md_5/bungee/ServerConnector.java
+@@ -388,6 +388,7 @@ public class ServerConnector extends PacketHandler
+             user.getTabListHandler().onServerChange();
+ 
+             Scoreboard serverScoreboard = user.getServerSentScoreboard();
++            if ( !user.isDisableEntityMetadataRewrite() ) { // Waterfall
+             for ( Objective objective : serverScoreboard.getObjectives() )
+             {
+                 user.unsafe().sendPacket( new ScoreboardObjective(
+@@ -411,6 +412,7 @@ public class ServerConnector extends PacketHandler
+             {
+                 user.unsafe().sendPacket( new net.md_5.bungee.protocol.packet.Team( team.getName() ) );
+             }
++            } // Waterfall
+             serverScoreboard.clear();
+ 
+             for ( UUID bossbar : user.getSentBossBars() )
+@@ -429,13 +431,34 @@ public class ServerConnector extends PacketHandler
+             }
+ 
+             user.setDimensionChange( true );
+-            if ( login.getDimension() == user.getDimension() )
++            if ( !user.isDisableEntityMetadataRewrite() && login.getDimension() == user.getDimension() ) // Waterfall - defer
+             {
+                 user.unsafe().sendPacket( new Respawn( (Integer) login.getDimension() >= 0 ? -1 : 0, login.getWorldName(), login.getSeed(), login.getDifficulty(), login.getGameMode(), login.getPreviousGameMode(), login.getLevelType(), login.isDebug(), login.isFlat(),
+                         (byte) 0, login.getDeathLocation(), login.getPortalCooldown(), login.getSeaLevel() ) );
+             }
+ 
+             user.setServerEntityId( login.getEntityId() );
++
++            // Waterfall start
++            if ( user.isDisableEntityMetadataRewrite() ) {
++                // Ensure that we maintain consistency
++                user.setClientEntityId( login.getEntityId() );
++                // Only send if we are not in the same dimension
++                if ( login.getDimension() != user.getDimension() ) // Waterfall - defer
++                {
++                    user.unsafe().sendPacket( new Respawn( (Integer) user.getDimension() >= 0 ? -1 : 0, login.getWorldName(), login.getSeed(), login.getDifficulty(), login.getGameMode(), login.getPreviousGameMode(), login.getLevelType(), login.isDebug(), login.isFlat(), (byte) 0, login.getDeathLocation(), login.getPortalCooldown(), login.getSeaLevel() ) );
++                }
++                Login modLogin = new Login( login.getEntityId(), login.isHardcore(), login.getGameMode(), login.getPreviousGameMode(), login.getWorldNames(), login.getDimensions(), login.getDimension(), login.getWorldName(), login.getSeed(), login.getDifficulty(),
++                        (byte) user.getPendingConnection().getListener().getTabListSize(), login.getLevelType(), login.getViewDistance(), login.getSimulationDistance(), login.isReducedDebugInfo(), login.isNormalRespawn(), login.isLimitedCrafting(), login.isDebug(), login.isFlat(), login.getDeathLocation(),
++                        login.getPortalCooldown(), login.getSeaLevel(), user.getPendingConnection().isOnlineMode(), login.isSecureProfile() ); // Waterfall - report this connection's online mode (authenticated by the proxy) so the client prepares chat keys correctly, rather than the backend's value
++                user.unsafe().sendPacket(modLogin);
++                // Only send if we're in the same dimension
++                if ( login.getDimension() == user.getDimension() ) // Waterfall - defer
++                {
++                    user.unsafe().sendPacket( new Respawn( (Integer) login.getDimension() >= 0 ? -1 : 0, login.getWorldName(), login.getSeed(), login.getDifficulty(), login.getGameMode(), login.getPreviousGameMode(), login.getLevelType(), login.isDebug(), login.isFlat(), (byte) 0, login.getDeathLocation(), login.getPortalCooldown(), login.getSeaLevel() ) );
++                }
++            }
++            // Waterfall end
+             user.unsafe().sendPacket( new Respawn( login.getDimension(), login.getWorldName(), login.getSeed(), login.getDifficulty(), login.getGameMode(), login.getPreviousGameMode(), login.getLevelType(), login.isDebug(), login.isFlat(),
+                     (byte) 0, login.getDeathLocation(), login.getPortalCooldown(), login.getSeaLevel() ) );
+             if ( user.getPendingConnection().getVersion() >= ProtocolConstants.MINECRAFT_1_14 )
+diff --git a/proxy/src/main/java/net/md_5/bungee/UserConnection.java b/proxy/src/main/java/net/md_5/bungee/UserConnection.java
+index afad4a9d..a931998f 100644
+--- a/proxy/src/main/java/net/md_5/bungee/UserConnection.java
++++ b/proxy/src/main/java/net/md_5/bungee/UserConnection.java
+@@ -914,4 +914,10 @@ public final class UserConnection implements ProxiedPlayer
+ 
+         unsafe.sendPacket( new ServerLinks( links ) );
+     }
++
++    // Waterfall start
++    public boolean isDisableEntityMetadataRewrite() {
++        return entityRewrite == net.md_5.bungee.entitymap.EntityMap_Dummy.INSTANCE;
++    }
++    // Waterfall end
+ }
+diff --git a/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java b/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java
+index 65b1338f..9b2a8022 100644
+--- a/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java
++++ b/proxy/src/main/java/net/md_5/bungee/connection/DownstreamBridge.java
+@@ -769,6 +769,7 @@ public class DownstreamBridge extends PacketHandler
+     @Override
+     public void handle(net.md_5.bungee.protocol.packet.EntityEffect entityEffect) throws Exception
+     {
++        if ( con.isDisableEntityMetadataRewrite() ) return;
+         // Don't send any potions when switching between servers (which involves a handshake), which can trigger a race
+         // condition on the client.
+         if ( con.getForgeClientHandler().isForgeUser() && !con.getForgeClientHandler().isHandshakeComplete() )
+@@ -785,6 +786,7 @@ public class DownstreamBridge extends PacketHandler
+     @Override
+     public void handle(net.md_5.bungee.protocol.packet.EntityRemoveEffect removeEffect) throws Exception
+     {
++        if ( con.isDisableEntityMetadataRewrite() ) return;
+         if ( removeEffect.getEntityId() == con.getServerEntityId() )
+         {
+             con.getPotions().remove( removeEffect.getEffectId() );
+diff --git a/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap.java b/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap.java
+index 6010e8b8..e70ba2cc 100644
+--- a/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap.java
++++ b/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap.java
+@@ -27,6 +27,11 @@ public abstract class EntityMap
+     // Returns the correct entity map for the protocol version
+     public static EntityMap getEntityMap(int version)
+     {
++        // Waterfall start
++        if (net.md_5.bungee.api.ProxyServer.getInstance().getConfig().isDisableEntityMetadataRewrite()) {
++            return EntityMap_Dummy.INSTANCE;
++        }
++        // Waterfall end
+         switch ( version )
+         {
+             case ProtocolConstants.MINECRAFT_1_8:
+@@ -301,7 +306,13 @@ public abstract class EntityMap
+                     DefinedPacket.readVarInt( packet );
+                     break;
+                 default:
+-                    throw new IllegalArgumentException( "Unknown meta type " + type );
++                    // Waterfall start - Don't lie
++                    if ( protocolVersion >= ProtocolConstants.MINECRAFT_1_13 )
++                    {
++                        type++;
++                    }
++                    throw new IllegalArgumentException( "Unknown meta type " + type  + ": Using mods? refer to disable_entity_metadata_rewrite in waterfall.yml" );
++                    // Waterfall end
+             }
+         }
+ 
+diff --git a/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap_Dummy.java b/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap_Dummy.java
+new file mode 100644
+index 00000000..cb81d1dd
+--- /dev/null
++++ b/proxy/src/main/java/net/md_5/bungee/entitymap/EntityMap_Dummy.java
+@@ -0,0 +1,30 @@
++
++package net.md_5.bungee.entitymap;
++
++import io.netty.buffer.ByteBuf;
++// Waterfall start
++
++public class EntityMap_Dummy extends EntityMap {
++
++    public static final EntityMap_Dummy INSTANCE = new EntityMap_Dummy();
++
++    EntityMap_Dummy() {
++    }
++
++    @Override
++    public void rewriteServerbound(ByteBuf packet, int oldId, int newId) {
++    }
++
++    @Override
++    public void rewriteServerbound(ByteBuf packet, int oldId, int newId, int protocolVersion) {
++    }
++
++    @Override
++    public void rewriteClientbound(ByteBuf packet, int oldId, int newId) {
++    }
++
++    @Override
++    public void rewriteClientbound(ByteBuf packet, int oldId, int newId, int protocolVersion) {
++    }
++}
++// Waterfall end
+\ No newline at end of file
+-- 
+2.56.1
+
