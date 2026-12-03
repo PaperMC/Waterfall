@@ -1,0 +1,24 @@
+From 8628c504504e40694c49c242fa3313a52332449a Mon Sep 17 00:00:00 2001
+From: Shane Freeder <theboyetronic@gmail.com>
+Date: Thu, 3 Dec 2026 15:25:08 +0000
+Subject: [PATCH] Preliminary 26.4-rc-1 support
+
+26.4-rc-1 only changes the protocol version from 26.4-pre-2, every packet id is the same.
+Drop this once upstream updates.
+
+diff --git a/protocol/src/main/java/net/md_5/bungee/protocol/ProtocolConstants.java b/protocol/src/main/java/net/md_5/bungee/protocol/ProtocolConstants.java
+index 526e8949..3800b877 100644
+--- a/protocol/src/main/java/net/md_5/bungee/protocol/ProtocolConstants.java
++++ b/protocol/src/main/java/net/md_5/bungee/protocol/ProtocolConstants.java
+@@ -57,7 +57,7 @@ public class ProtocolConstants
+     public static final int MINECRAFT_26_1 = 775;
+     public static final int MINECRAFT_26_2 = 776;
+     public static final int MINECRAFT_26_3 = 777;
+-    public static final int MINECRAFT_26_4 = 1073742174;
++    public static final int MINECRAFT_26_4 = 1073742176; // Waterfall - 26.4-rc-1
+     public static final List<String> SUPPORTED_VERSIONS;
+     public static final List<Integer> SUPPORTED_VERSION_IDS;
+ 
+-- 
+2.56.1
+
